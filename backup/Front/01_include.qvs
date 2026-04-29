@@ -1,0 +1,21 @@
+﻿//Script area: Include
+Trace ***********************************************************;
+Trace Start section Include;
+Trace ***********************************************************;
+//   _____________________________________________________________
+//	|	FilePath/Folder -variables
+	set vApplication 		= 'lib://KDigital_QVD_ApplicationData/Kohdennetut tarjoukset SF/';
+	set vImport	            = 'lib://KDigital_Import/Kohdennetut tarjoukset SF/Front/';
+
+//   _____________________________________________________________
+//  |   Data connection
+
+//   _____________________________________________________________
+//	|	Application/Load variables
+    LET vApplicationName = DocumentTitle();
+
+//   _____________________________________________________________
+//  |   Include
+
+	$(must_include='$(vImport)02_app_data.qvs');
+	$(must_include='$(vImport)03_exit.qvs');

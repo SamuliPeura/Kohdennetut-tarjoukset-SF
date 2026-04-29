@@ -1,0 +1,10 @@
+﻿//Script area: metadata
+Trace
+    Application: Kohdennetut tarjoukset SF
+    Developer: linus.eerola@kesko.fi
+    Technical Owner: samuli.peura@kesko.fi
+    Business Owner:  anne.nieminen@kesko.fi
+    Description:
+		This application will load required fields and measures from Snowflake for Kohdennetut tarjoukset application.
+		Loaded tables will be aggregated and combined to required granularity within this load.
+;

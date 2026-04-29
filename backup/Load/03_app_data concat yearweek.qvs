@@ -1,0 +1,870 @@
+﻿//Script area: App-specific content (DATA)
+Trace ***********************************************************;
+Trace Start section Fact;
+Trace ***********************************************************;
+
+// Full load min and max dates are used to define what interval is loaded in full load.
+// Enter min and max date in format 'D.M.YYYY' e.g. '15.5.2020'
+// Leave empty to load last 10 weeks. This is due to max campaign length being 10 weeks, so incremental load catches all changes.
+
+IF WildMatch(vApplicationName, '*Incremental*') > 0 THEN
+
+        //LET vMinDate = Date(MakeWeekDate(Year(Today()), 20, 0));
+        LET vMinDate = Date(Today()-36);
+        LET vMaxDate = Date(Today()-7);
+
+ELSE
+
+        LET vMinDate = Date(AddMonths(Today(),-24));
+        LET vMaxDate = Date(Today()-7);
+
+        // LET vMinDate = Date('11.11.2024');
+        //LET vMaxDate = Date('1.1.2023');
+
+
+ENDIF
+
+//
+LET vDate = vMinDate;
+
+         IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset campaign sales';
+
+
+DO UNTIL WeekYear(vDate)&Right(0&Week(vDate),2) > WeekYear(vMaxDate)&Right(0&Week(vMaxDate),2)
+
+        Let vWeek = WeekYear(vDate)&Right((0&Week(vDate)),2);
+        
+        Trace Starting to load week $(vWeek);
+
+        // Campaign sales
+
+        Fact:
+        SQL
+        SELECT
+                'Sales'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                CONCAT(bu.BUSINESS_UNIT_ID,' ',bu.BUSINESS_UNIT_NAME_FI)                                                AS "Kauppa",
+                bu.CHAIN_UNIT_NAME_FI                                                                                   AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                SUM(fact.OFFER_CAMPAIGN_SALES_AMOUNT_EXCL_VAT)                          AS OFFER_CAMPAIGN_SALES,
+                SUM(fact.OFFER_CAMPAIGN_SALES_QUANTITY)                                 AS OFFER_CAMPAIGN_SALES_QUANTITY,
+                SUM(fact.OFFER_CAMPAIGN_DISCOUNT_AMOUNT_EXCL_VAT)                       AS OFFER_CAMPAIGN_DISCOUNT,
+                SUM(fact.OFFER_CAMPAIGN_PROFIT_AMOUNT_EXCL_VAT)                         AS OFFER_CAMPAIGN_PROFIT,
+                SUM(fact.OFFER_CAMPAIGN_RECEIPT_COUNT)                                  AS OFFER_CAMPAIGN_RECEIPT_COUNT
+
+        FROM pub_gt_campaigns.F_TARGETED_PRODUCT_CAMPAIGN_MEASURES_REDEMPTION_OFFER fact
+        INNER JOIN pub_common_organisation.D_BUSINESS_UNIT bu ON fact.BUSINESS_UNIT_KEY = bu.BUSINESS_UNIT_KEY
+        WHERE CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND bu.CHAIN_UNIT_CODE IN ('SKE001','SKE003','SKE004','SKE006')
+        GROUP BY 1,2,3,4,5,6,7,8
+        ;
+
+        // Retrobonus
+
+        CONCATENATE(Fact)
+
+        SQL
+        SELECT
+                'Sales'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                CONCAT(bu.BUSINESS_UNIT_ID,' ',bu.BUSINESS_UNIT_NAME_FI)                                                AS "Kauppa",
+                bu.CHAIN_UNIT_NAME_FI                                                                                   AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                SUM(fact.ITEM_CAMPAIGN_PROFIT_AMOUNT_INCL_RETROBONUS_EXCL_VAT)                                          AS OFFER_CAMPAIGN_PROFIT_INCL_RETROBONUS
+
+        FROM pub_gt_campaigns.F_TARGETED_PRODUCT_CAMPAIGN_MEASURES_REDEMPTION_ITEM_WITH_RETROBONUS fact
+        INNER JOIN pub_common_organisation.D_BUSINESS_UNIT bu ON fact.BUSINESS_UNIT_KEY = bu.BUSINESS_UNIT_KEY
+        WHERE CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND bu.CHAIN_UNIT_CODE IN ('SKE001','SKE003','SKE004','SKE006')
+        GROUP BY 1,2,3,4,5
+        ;
+
+        // Receipt discount store-level campaign sales
+
+                 IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset receipt discount store';
+
+
+        CONCATENATE(Fact)
+
+        SQL
+        SELECT
+                'Sales'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                CONCAT(bu.BUSINESS_UNIT_ID,' ',bu.BUSINESS_UNIT_NAME_FI)                                                AS "Kauppa",
+                bu.CHAIN_UNIT_NAME_FI                                                                                   AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                SUM(fact.CAMPAIGN_SALES_AMOUNT_EXCL_VAT)                AS OFFER_CAMPAIGN_SALES, 
+                SUM(fact.CAMPAIGN_DISCOUNT_AMOUNT_EXCL_VAT)             AS OFFER_CAMPAIGN_DISCOUNT, 
+                SUM(fact.CAMPAIGN_SALES_QUANTITY)                       AS OFFER_CAMPAIGN_SALES_QUANTITY
+
+        FROM PUB_GT_CAMPAIGNS.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_STORE fact
+        INNER JOIN pub_common_organisation.D_BUSINESS_UNIT bu ON fact.SALES_BUSINESS_UNIT_KEY = bu.BUSINESS_UNIT_KEY
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_OFFER dim ON fact.CAMPAIGN_ID = dim.CAMPAIGN_ID AND fact.CAMPAIGN_START_DATE = dim.CAMPAIGN_START_DATE
+        WHERE dim.CAMPAIGN_SUBTYPE_NAME_FI = 'Kohdennetut kuitin loppusumma-alennukset'
+        AND CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND bu.CHAIN_UNIT_CODE IN ('SKE001','SKE003','SKE004','SKE006')
+        GROUP BY 1,2,3,4,5,6,7,8
+        ;
+
+        // Receipt discount chain-level campaign sales -- New 21.01.2025 -Joonas
+
+                 IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset receipt discount chain';
+      
+        
+        tmpChainSales:
+        SQL
+        SELECT
+                'Sales'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                fact.CHAIN_UNIT_CODE                                                                                    AS "ChainUnitCode",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                SUM(fact.CAMPAIGN_SALES_AMOUNT_EXCL_VAT)                AS OFFER_CAMPAIGN_SALES, 
+                SUM(fact.CAMPAIGN_DISCOUNT_AMOUNT_EXCL_VAT)             AS OFFER_CAMPAIGN_DISCOUNT, 
+                SUM(fact.CAMPAIGN_SALES_QUANTITY)                       AS OFFER_CAMPAIGN_SALES_QUANTITY
+ 
+        FROM PUB_GT_CAMPAIGNS.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_OFFER dim ON fact.CAMPAIGN_ID = dim.CAMPAIGN_ID AND fact.CAMPAIGN_START_DATE = dim.CAMPAIGN_START_DATE AND fact.CUST_CHAIN_ID = dim.CUST_CHAIN_ID
+        WHERE dim.CAMPAIGN_SUBTYPE_NAME_FI = 'Kohdennetut kuitin loppusumma-alennukset' AND fact.CAMPAIGN_DISCOUNT_AMOUNT_EXCL_VAT IS NOT NULL
+        AND CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND fact.CHAIN_UNIT_CODE IN ('SKE001','SKE003','SKE004','SKE006')
+        GROUP BY 1,2,3,4,5,6,7
+        ;
+
+        LEFT JOIN(tmpChainSales)
+        SQL
+        SELECT DISTINCT
+                CHAIN_UNIT_CODE       AS "ChainUnitCode",
+                CHAIN_UNIT_NAME_FI    AS "Ketju"
+        FROM pub_common_organisation.D_BUSINESS_UNIT
+        ;
+        
+        CONCATENATE(Fact)
+        LOAD
+                *
+        RESIDENT tmpChainSales
+        ;
+
+        DROP TABLE tmpChainSales;
+        DROP FIELD "ChainUnitCode" FROM Fact;
+
+        // Muutokset päättyvät tähän -Joonas 21.01.2025
+
+
+        STORE Fact INTO [$(vApplication)F_Sales_$(vWeek).qvd] (qvd);
+        DROP TABLE Fact
+        ;
+
+        // Targeting and redemptions
+
+        // Chain level campaigns
+
+                 IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset targeting ja redemptions';
+
+        Redemptions:
+        SQL
+        SELECT
+                'Chain'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                NULL                                                                                                    AS "Kauppa",
+                NULL                                                                                                    AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                COUNT(DISTINCT customer_account_key)                                                                    AS ACCOUNT_TARGET_QUANTITY,
+                NULL                                                                                                    AS ACCOUNT_PRINT_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN EMAIL_DELIVERY_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_EMAILED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN EMAIL_REACTION_INDICATOR = 1 THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_EMAIL_REACTION_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN WEB_REACTION_INDICATOR = 1 THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_MOBILE_REACTION_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN VISITED_DURING_CAMPAIGN_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_VISITED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_REDEMPTION_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN dim.CAMPAIGN_SUBTYPE2_NAME_FI LIKE '%mobiilietu%' AND ACTIVATED_CUSTOMER_INDICATOR = 1 
+                        THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_ACTIVATED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR = 1 
+                        THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_APP_QUANTITY,
+                ROUND(AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                        THEN RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+                        END),2)                                                                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                        THEN RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+                        END),2)                                                                                         AS RECEIPT_AVG_PROFIT
+                
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN pub_gt_campaigns.D_TARGETED_CAMPAIGN_DISTINCT_OFFER dim ON fact.CAMPAIGN_KEY = dim.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        GROUP BY 1,2,3,4,5,6,7,8
+
+
+        // Store level campaigns
+
+        UNION
+
+        SELECT
+                'Store'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                CONCAT(bu.BUSINESS_UNIT_ID,' ',bu.BUSINESS_UNIT_NAME_FI)                                                AS "Kauppa",
+                bu.CHAIN_UNIT_NAME_FI                                                                                   AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                COUNT(DISTINCT customer_account_key)                                                                    AS ACCOUNT_TARGET_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN PRINT_DELIVERY_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_PRINT_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN EMAIL_DELIVERY_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_EMAILED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN EMAIL_REACTION_INDICATOR = 1 THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_EMAIL_REACTION_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN WEB_REACTION_INDICATOR = 1 THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_MOBILE_REACTION_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN VISITED_DURING_CAMPAIGN_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_VISITED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1 THEN customer_account_key 
+                        ELSE NULL END)                                                                                  AS ACCOUNT_REDEMPTION_QUANTITY,
+                Null                                                                                                    AS ACCOUNT_ACTIVATED_QUANTITY,
+                COUNT(DISTINCT CASE 
+                        WHEN CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR = 1 
+                        THEN customer_account_key
+                        ELSE NULL END)                                                                                  AS ACCOUNT_APP_QUANTITY,
+                ROUND(AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                        THEN RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+                        END),2)                                                                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                        THEN RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+                        END),2)                                                                                         AS RECEIPT_AVG_PROFIT
+                
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_STORE fact
+        LEFT JOIN pub_common_organisation.D_BUSINESS_UNIT bu ON bu.BUSINESS_UNIT_KEY = fact.TARGETING_BUSINESS_UNIT_KEY
+        WHERE CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND bu.CHAIN_UNIT_CODE IN ('SKE001','SKE003','SKE004','SKE006')
+        GROUP BY 1,2,3,4,5,6,7,8
+
+
+        // Nontargeted campaigns
+
+        UNION
+
+        SELECT
+                'Other'                                                                                                 AS "Aggregation",
+                fact.CAMPAIGN_KEY                                                                                       AS "CAMPAIGN_KEY",
+                NULL                                                                                                    AS "Kauppa",
+                NULL                                                                                                    AS "Ketju",
+                CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2))  AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                Null                                                            AS ACCOUNT_TARGET_QUANTITY,
+                Null                                                            AS ACCOUNT_PRINT_QUANTITY,
+                Null                                                            AS ACCOUNT_EMAILED_QUANTITY,
+                Null                                                            AS ACCOUNT_EMAIL_REACTION_QUANTITY,
+                Null                                                            AS ACCOUNT_MOBILE_REACTION_QUANTITY,
+                Null                                                            AS ACCOUNT_VISITED_QUANTITY,
+                SUM(CUSTOMER_ACCOUNT_REDEMPTION_QUANTITY)                       AS ACCOUNT_REDEMPTION_QUANTITY,
+                Null                                                            AS ACCOUNT_ACTIVATED_QUANTITY,
+                SUM(CUSTOMER_ACCOUNT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS ACCOUNT_APP_QUANTITY,
+                Null                                                            AS RECEIPT_AVG_SALES,
+                Null                                                            AS RECEIPT_AVG_PROFIT
+
+        FROM pub_gt_campaigns.F_NONTARGETED_CAMPAIGN_REDEMPTION_CUSTOMER_ACCOUNT fact
+        WHERE CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        GROUP BY 1,2,3,4,5,6,7,8
+        ;
+
+
+        // Week total chain and store level aggregations
+
+                 IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset week total chain';
+
+        CONCATENATE(Redemptions)
+
+        SQL
+        SELECT
+                'Total chain'                                                                                           AS "Aggregation",
+                fact.CAMPAIGN_SUBTYPE2_NAME_FI                                                                          AS "Kampanja-alalaji, ohjelma",
+                fact.CAMPAIGN_SUBTYPE2_NAME_FI                                                                          AS "Ohjelma",
+                //Null                                                                                                    AS "Kauppa",
+                //Null                                                                                                    AS "Ketju",
+                fact.YEAR_WEEK_NUMBER                                                                                   AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE 
+                        WHEN fact.REDEMPTIONED_CUSTOMER_INDICATOR > 0 THEN 'Lunastaneet' 
+                        ELSE 'Ei lunastaneet'
+                                                                                                                        END AS "Lunastus",
+                CASE 
+                        WHEN fact.EMAIL_DELIVERY_INDICATOR > 0 OR fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR > 0 
+                        THEN 'Viestinnän piirissä' 
+                        ELSE 'Ei viestinnän piirissä'
+                                                                                                                        END AS "Viestintä",
+                CASE
+                        WHEN fact.WEB_REACTION_INDICATOR > 0 THEN 'Reagoineet, mobiili'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, mobiili",
+                CASE
+                        WHEN fact.EMAIL_REACTION_INDICATOR > 0 THEN 'Reagoineet, sähköposti'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, sähköposti",
+                CASE 
+                        WHEN fact.VISITED_DURING_CAMPAIGN_INDICATOR > 0 THEN 'Asioineet' 
+                        ELSE 'Ei asioineet'
+                                                                                                                        END AS "Asiointi",
+
+                COUNT(DISTINCT fact.CUSTOMER_ACCOUNT_KEY)                                                               AS "Taloudet",
+
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+
+                ROUND(SUM(TOTAL_SALES_AMOUNT_EXCL_VAT),2)                                                               AS ACCOUNT_TOTAL_SALES_AMOUNT,
+                ROUND(SUM(TOTAL_RECEIPT_COUNT),2)                                                                       AS ACCOUNT_TOTAL_RECEIPT_COUNT,
+                ROUND(AVG(RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                        AS RECEIPT_AVG_PROFIT
+                
+        FROM (SELECT
+        camp.CAMPAIGN_SUBTYPE2_NAME_FI,
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        fact.CUSTOMER_ACCOUNT_K_CUSTOMER,
+        fact.LANSEY,
+        fact.SHARE_OF_WALLET_CATEGORY,
+        fact.CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //fact.CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        fact.CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        SUM(fact.TOTAL_RECEIPT_COUNT) AS TOTAL_RECEIPT_COUNT,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                THEN fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1 
+                THEN fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND camp.CAMPAIGN_SUBTYPE2_NAME_FI NOT LIKE '%mobiilietu%'
+        GROUP BY 1,2,3,4,5,6,7,8
+        ) fact
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12
+
+        UNION
+
+        SELECT
+                'Total chain'                                                                                           AS "Aggregation",
+                fact.CAMPAIGN_SUBTYPE2_NAME_FI                                                                          AS "Kampanja-alalaji, ohjelma",
+                fact.CAMPAIGN_SUBTYPE2_NAME_FI                                                                          AS "Ohjelma",
+                //Null                                                                                                    AS "Kauppa",
+                //Null                                                                                                    AS "Ketju",
+                fact.YEAR_WEEK_NUMBER                                                                                   AS "YEAR_WEEK_NUMBER",
+                Null                                                                                                    AS "K-Customer",
+                Null                                                                                                    AS "Lansey",
+                Null                                                                                                    AS "ShareOfWallet",
+                CASE 
+                        WHEN fact.REDEMPTIONED_CUSTOMER_INDICATOR > 0 THEN 'Lunastaneet' 
+                        ELSE 'Ei lunastaneet'
+                                                                                                                        END AS "Lunastus",
+                CASE 
+                        WHEN fact.EMAIL_DELIVERY_INDICATOR > 0 OR fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR > 0 
+                        THEN 'Viestinnän piirissä' 
+                        ELSE 'Ei viestinnän piirissä'
+                                                                                                                        END AS "Viestintä",
+                CASE
+                        WHEN fact.WEB_REACTION_INDICATOR > 0 THEN 'Reagoineet, mobiili'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, mobiili",
+                CASE
+                        WHEN fact.EMAIL_REACTION_INDICATOR > 0 THEN 'Reagoineet, sähköposti'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, sähköposti",
+                CASE 
+                        WHEN fact.VISITED_DURING_CAMPAIGN_INDICATOR > 0 THEN 'Asioineet' 
+                        ELSE 'Ei asioineet'
+                                                                                                                        END AS "Asiointi",
+                COUNT(DISTINCT fact.CUSTOMER_ACCOUNT_KEY)                                                               AS "Taloudet",
+                Null                                                                                                    AS "Plussaohjelma",
+                ROUND(SUM(TOTAL_SALES_AMOUNT_EXCL_VAT),2)                                                               AS ACCOUNT_TOTAL_SALES_AMOUNT,
+                ROUND(SUM(TOTAL_RECEIPT_COUNT),2)                                                                       AS ACCOUNT_TOTAL_RECEIPT_COUNT,
+                ROUND(AVG(RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                        AS RECEIPT_AVG_PROFIT
+                
+        FROM (SELECT
+        camp.CAMPAIGN_SUBTYPE2_NAME_FI,
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        Null AS CUSTOMER_ACCOUNT_K_CUSTOMER,
+        Null AS LANSEY,
+        Null AS SHARE_OF_WALLET_CATEGORY,
+        Null AS CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //Null AS CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        Null AS CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        SUM(fact.TOTAL_RECEIPT_COUNT) AS TOTAL_RECEIPT_COUNT,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                THEN fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1 
+                THEN fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND camp.CAMPAIGN_SUBTYPE2_NAME_FI LIKE '%mobiilietu%'
+        GROUP BY 1,2,3,4,5,6,7,8
+        ) fact
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12
+
+        UNION
+
+        SELECT
+                'Total store'                                                                                           AS "Aggregation",
+                fact.CAMPAIGN_SUBTYPE2_NAME_FI                                                                          AS "Kampanja-alalaji, ohjelma",
+                fact.CAMPAIGN_SUBTYPE4_NAME_FI                                                                          AS "Ohjelma",
+                //CONCAT(bu.BUSINESS_UNIT_ID,' ',bu.BUSINESS_UNIT_NAME_FI)                                                AS "Kauppa",
+                //bu.CHAIN_UNIT_NAME_FI                                                                                   AS "Ketju",
+                fact.YEAR_WEEK_NUMBER                                                                                   AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE 
+                        WHEN fact.REDEMPTIONED_CUSTOMER_INDICATOR > 0 THEN 'Lunastaneet' 
+                        ELSE 'Ei lunastaneet'
+                                                                                                                        END AS "Lunastus",
+                CASE 
+                        WHEN fact.EMAIL_DELIVERY_INDICATOR > 0 OR fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR > 0
+                        THEN 'Viestinnän piirissä' 
+                        ELSE 'Ei viestinnän piirissä'
+                                                                                                                        END AS "Viestintä",
+                CASE
+                        WHEN fact.WEB_REACTION_INDICATOR > 0 THEN 'Reagoineet, mobiili'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, mobiili",
+                CASE
+                        WHEN fact.EMAIL_REACTION_INDICATOR > 0 THEN 'Reagoineet, sähköposti'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, sähköposti",
+                CASE 
+                        WHEN fact.VISITED_DURING_CAMPAIGN_INDICATOR > 0 THEN 'Asioineet' 
+                        ELSE 'Ei asioineet'
+                                                                                                                        END AS "Asiointi",
+                                                                                                                
+                COUNT(DISTINCT fact.CUSTOMER_ACCOUNT_KEY)                                                               AS "Taloudet",
+                
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                ROUND(SUM(TOTAL_SALES_AMOUNT_EXCL_VAT),2)                                                               AS ACCOUNT_TOTAL_SALES_AMOUNT,
+                Null                                                                                                    AS ACCOUNT_TOTAL_RECEIPT_COUNT,
+                ROUND(AVG(RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                        AS RECEIPT_AVG_PROFIT
+                
+        FROM (SELECT
+        camp.CAMPAIGN_SUBTYPE2_NAME_FI,
+        camp.CAMPAIGN_SUBTYPE4_NAME_FI,
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        fact.CUSTOMER_ACCOUNT_K_CUSTOMER,
+        fact.LANSEY,
+        fact.SHARE_OF_WALLET_CATEGORY,
+        fact.CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //fact.CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        fact.CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1
+                THEN fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(CASE WHEN REDEMPTIONED_CUSTOMER_INDICATOR = 1 
+                THEN fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN END) 
+                AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_STORE fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        GROUP BY 1,2,3,4,5,6,7,8,9
+        ) fact
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12
+
+
+        // Week total level aggregations
+        
+
+        UNION
+
+        SELECT
+                'Total'                                                                                                 AS "Aggregation",
+                Null                                                                                                    AS "Kampanja-alalaji, ohjelma",
+                Null                                                                                                    AS "Ohjelma",
+                //Null                                                                                                    AS "Kauppa",
+                //Null                                                                                                    AS "Ketju",
+                fact.YEAR_WEEK_NUMBER                                                                                   AS "YEAR_WEEK_NUMBER",
+                fact.CUSTOMER_ACCOUNT_K_CUSTOMER                                                                        AS "K-Customer",
+                fact.LANSEY                                                                                             AS "Lansey",
+                CASE
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 1 
+                        THEN '81-100%'                                                                        
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 2 
+                        THEN '51-80%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 3 
+                        THEN '21-50%'
+                        WHEN REPLACE(REPLACE(fact.SHARE_OF_WALLET_CATEGORY, 'Tunnistamaton', 11), 'Luokittelematon', 11) = 4 
+                        THEN '0-20%'
+                        ELSE 'Luokittelematon'
+                                                                                                                        END AS "ShareOfWallet",
+                CASE 
+                        WHEN fact.REDEMPTIONED_CUSTOMER_INDICATOR > 0 THEN 'Lunastaneet' 
+                        ELSE 'Ei lunastaneet'
+                                                                                                                        END AS "Lunastus",
+                CASE 
+                        WHEN fact.EMAIL_DELIVERY_INDICATOR > 0 OR fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR > 0
+                        THEN 'Viestinnän piirissä' 
+                        ELSE 'Ei viestinnän piirissä'
+                                                                                                                        END AS "Viestintä",
+                CASE
+                        WHEN fact.WEB_REACTION_INDICATOR > 0 THEN 'Reagoineet, mobiili'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, mobiili",
+                CASE
+                        WHEN fact.EMAIL_REACTION_INDICATOR > 0 THEN 'Reagoineet, sähköposti'
+                        ELSE 'Ei reagoineet'
+                                                                                                                        END AS "Reagointi, sähköposti",
+                CASE 
+                        WHEN fact.VISITED_DURING_CAMPAIGN_INDICATOR > 0 THEN 'Asioineet' 
+                        ELSE 'Ei asioineet'
+                                                                                                                        END AS "Asiointi",
+                
+                COUNT(DISTINCT fact.CUSTOMER_ACCOUNT_KEY)                                                               AS "Taloudet",
+                
+                CASE
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) = 1 THEN 'Parhaat'
+                        WHEN MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) = 1       THEN 'Opiskelija'
+                        WHEN MAX(CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR) IS NULL
+                         AND MAX(CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR) IS NULL THEN NULL
+                        ELSE 'Perus' END                                                                                AS "Plussaohjelma",
+                
+                ROUND(SUM(TOTAL_SALES_AMOUNT_EXCL_VAT),2)                                                               AS ACCOUNT_TOTAL_SALES_AMOUNT,
+                ROUND(SUM(TOTAL_RECEIPT_COUNT),2)                                                                       AS ACCOUNT_TOTAL_RECEIPT_COUNT,
+                ROUND(AVG(RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                         AS RECEIPT_AVG_SALES,
+                ROUND(AVG(RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN),2)                                        AS RECEIPT_AVG_PROFIT
+                
+        FROM (
+
+        SELECT
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        fact.CUSTOMER_ACCOUNT_K_CUSTOMER,
+        fact.LANSEY,
+        fact.SHARE_OF_WALLET_CATEGORY,
+        fact.CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //fact.CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        fact.CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        SUM(fact.TOTAL_RECEIPT_COUNT) AS TOTAL_RECEIPT_COUNT,
+        AVG(fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND camp.CAMPAIGN_SUBTYPE2_NAME_FI NOT LIKE '%mobiilietu%'
+        GROUP BY 1,2,3,4,5,6,7
+
+        UNION
+
+        SELECT
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        Null AS CUSTOMER_ACCOUNT_K_CUSTOMER,
+        Null AS LANSEY,
+        Null AS SHARE_OF_WALLET_CATEGORY,
+        Null AS CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //Null AS CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        Null AS CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        Null AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        SUM(fact.TOTAL_RECEIPT_COUNT) AS TOTAL_RECEIPT_COUNT,
+        AVG(fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_CHAIN fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        AND camp.CAMPAIGN_SUBTYPE2_NAME_FI NOT LIKE '%mobiilietu%'
+        GROUP BY 1,2,3,4,5,6,7,8
+
+        UNION
+
+        SELECT
+        CONCAT(YEAROFWEEKISO(fact.CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(fact.CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        fact.CUSTOMER_ACCOUNT_K_CUSTOMER,
+        fact.LANSEY,
+        fact.SHARE_OF_WALLET_CATEGORY,
+        fact.CUSTOMER_CONTACT_K_BEST_CUSTOMER_TIER_INDICATOR,
+        //fact.CUSTOMER_CONTACT_OWNER_BEST_CUSTOMER_TIER_INDICATOR,
+        fact.CUSTOMER_CONTACT_STUDENT_TIER_INDICATOR,
+        fact.CUSTOMER_ACCOUNT_KEY,
+        Null AS TOTAL_RECEIPT_COUNT,
+        SUM(fact.REDEMPTIONED_CUSTOMER_INDICATOR) AS REDEMPTIONED_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_DELIVERY_INDICATOR) AS EMAIL_DELIVERY_INDICATOR,
+        SUM(fact.CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR) AS CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR,
+        SUM(fact.EMAIL_REACTION_INDICATOR) AS EMAIL_REACTION_INDICATOR,
+        SUM(fact.WEB_REACTION_INDICATOR) AS WEB_REACTION_INDICATOR,
+        SUM(fact.VISITED_DURING_CAMPAIGN_INDICATOR) AS VISITED_DURING_CAMPAIGN_INDICATOR,
+        SUM(fact.TOTAL_SALES_AMOUNT_EXCL_VAT) AS TOTAL_SALES_AMOUNT_EXCL_VAT,
+        AVG(fact.RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_SALES_AMOUNT_EXCL_VAT_INCL_CAMPAIGN,
+        AVG(fact.RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN) AS RECEIPT_TOTAL_PROFIT_AMOUNT_EXCL_VAT_INCL_CAMPAIGN
+        FROM pub_gt_campaigns.F_TARGETED_CAMPAIGN_CUSTOMER_REDEMPTION_STORE fact
+        INNER JOIN PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER camp ON fact.CAMPAIGN_KEY = camp.CAMPAIGN_KEY
+        WHERE CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) = '$(vWeek)'
+        GROUP BY 1,2,3,4,5,6,7,8
+
+        ) fact
+        GROUP BY 1,2,3,4,5,6,7,8,9,10,11,12
+        ;
+
+
+        STORE Redemptions INTO [$(vApplication)F_Redemptions_$(vWeek).qvd] (qvd);
+        DROP TABLE Redemptions
+        ;
+
+
+        Let vDate = Date(vDate+7);
+
+Loop
+
+//
+
+// Mobile offers
+
+Fact:
+SQL
+
+SELECT
+        'Mobile' AS "Aggregation",
+        CAMPAIGN_KEY,
+        CONCAT(YEAROFWEEKISO(CAMPAIGN_START_DATE),RIGHT(CONCAT('0',WEEKISO(CAMPAIGN_START_DATE)),2)) AS YEAR_WEEK_NUMBER,
+        SUM(TOTAL_SALES_QUANTITY) AS TOTAL_SALES_QUANTITY,
+        SUM(TOTAL_SALES_QUANTITY_PREVIOUS_WEEK) AS TOTAL_SALES_QUANTITY_PREVIOUS_WEEK,
+        null AS ACCOUNT_APP_QUANTITY
+FROM PUB_GT_CAMPAIGNS.F_TARGETED_CAMPAIGN_MOBILE_OFFER
+GROUP BY 1,2,3
+
+UNION
+
+SELECT
+        'Mobile' AS "Aggregation",
+        null AS CAMPAIGN_KEY,
+        CONCAT(YEAROFWEEKISO(CALENDAR_DATE_WEEK),RIGHT(CONCAT('0',WEEKISO(CALENDAR_DATE_WEEK)),2)) AS YEAR_WEEK_NUMBER,
+        null AS TOTAL_SALES_QUANTITY,
+        null AS TOTAL_SALES_QUANTITY_PREVIOUS_WEEK,
+                COUNT(DISTINCT CASE 
+                WHEN CUSTOMER_CONTACT_KRUOKA_APP_INSTALLED_LOYALTY_CUSTOMER_INDICATOR = 1 
+                THEN customer_account_key
+                ELSE NULL END)                                                                                  AS ACCOUNT_APP_QUANTITY
+FROM pub_gt_own_medias.F_TARGETED_CAMPAIGN_CUSTOMER_ACCOUNT_CONTACT_DIGITAL_MEDIA_REACHABILITY_RETAIL_TRANSACTION_AGGREGATION
+GROUP BY 1,2,3
+;
+
+STORE Fact INTO [$(vApplication)F_Mobile_offer.qvd] (qvd);
+DROP TABLE Fact
+;

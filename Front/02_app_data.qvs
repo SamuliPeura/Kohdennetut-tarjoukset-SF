@@ -1,0 +1,121 @@
+﻿//Script area: App-specific content (DATA)
+Trace ***********************************************************;
+Trace Start section AppData;
+Trace ***********************************************************;
+
+// Full load min and max dates are used to define what interval is loaded in full load.
+// Enter min and max date in format 'D.M.YYYY' e.g. '15.5.2020'
+
+LET vMinDateToLoad = Date(AddMonths(Today(),-24));
+LET vMaxDateToLoad = Date(Today()-7);
+
+//LET vMinDateToLoad = Date('1.6.2023');
+//LET vMaxDateToLoad = Date('1.4.2023');
+
+
+D_Calendar:
+LOAD
+    *
+FROM [$(vApplication)D_CALENDAR.qvd] (qvd);
+
+
+D_Campaign:
+LOAD
+    *,
+    If(WildMatch(Lower(Trim("Kampanja-alalaji")), 'ketjukohtainen mobiilietu', 'mobiilietu'),"Kampanja-alalaji") 				AS "Kampanja-alalaji_mobiiliedut",
+        
+    If(WildMatch(Lower(Trim("Kampanja-alalaji")), 'kauppakohtainen mobiilietu', 'k-markkinointi', ),"Kampanja-alalaji") 		AS "Kampanja-alalaji_k_markkinointi",
+
+    If(NOT (WildMatch(Lower(Trim("Kampanja-alalaji")), '*mobiilietu', '*k-markkinointi*')),"Kampanja-alalaji") 					AS "Kampanja-alalaji_keskitetyt"
+
+FROM [$(vApplication)D_CAMPAIGN.qvd] (qvd);
+
+
+D_Product:
+LOAD
+    *
+FROM [$(vApplication)D_PRODUCT.qvd] (qvd);
+
+/*
+F_Fact:
+LOAD * INLINE [
+    Aggregation
+];
+*/
+
+Let vDate = vMinDateToLoad;
+
+DO UNTIL WeekYear(vDate)&Right(0&Week(vDate),2) > WeekYear(vMaxDateToLoad)&Right(0&Week(vMaxDateToLoad),2)
+
+    Let vWeek = WeekYear(vDate)&Right(0&Week(vDate),2);
+
+    Trace Starting to load week $(vWeek);
+    
+
+    tmpF_Fact:
+    LOAD
+        *
+    FROM [$(vApplication)F_Sales_$(vWeek).qvd] (qvd)
+    ;
+
+    Let vDate = Date(vDate+7);
+
+LOOP
+
+
+Let vDate = vMinDateToLoad;
+
+DO UNTIL WeekYear(vDate)&Right(0&Week(vDate),2) > WeekYear(vMaxDateToLoad)&Right(0&Week(vMaxDateToLoad),2)
+
+    Let vWeek = WeekYear(vDate)&Right(0&Week(vDate),2);
+
+    Trace Starting to load week $(vWeek);
+
+    CONCATENATE(tmpF_Fact)
+
+    LOAD
+        *
+    FROM [$(vApplication)F_Redemptions_$(vWeek).qvd] (qvd)
+    ;
+
+    Let vDate = Date(vDate+7);
+
+LOOP
+
+
+CONCATENATE(tmpF_Fact)
+LOAD
+    *
+FROM [$(vApplication)F_Mobile_offer.qvd] (qvd)
+;
+
+
+// 1) TOS_V2 + mobiilietu  -> tätä käytetään kentän "Kohdennukset, taloudet kpl" nollaukseen
+Map_TOSV2_Mobiilietu:
+MAPPING
+LOAD
+    CAMPAIGN_KEY,
+    1
+RESIDENT D_Campaign
+WHERE dv_source_system = 'TOS_V2'
+  AND WildMatch("Kampanja-alalaji", '*mobiilietu*');
+
+// 2) Kaikki mobiilietu-tyypit -> tätä käytetään Myynti ja Lunastukset -sheetin nollauksiin
+Map_MobiilietuTypes:
+MAPPING
+LOAD
+    CAMPAIGN_KEY,
+    1
+RESIDENT D_Campaign
+WHERE WildMatch("Kampanja-alalaji", '*mobiilietu*', '*ketjukohtainen mobiilietu*');
+
+F_Fact:
+NoConcatenate
+LOAD
+    *,
+    ApplyMap('Map_TOSV2_Mobiilietu', CAMPAIGN_KEY, 0) AS Flag_TOSV2_Mobiilietu,
+    ApplyMap('Map_MobiilietuTypes',  CAMPAIGN_KEY, 0) AS Flag_MobiilietuTypes
+RESIDENT tmpF_Fact;
+
+DROP TABLE tmpF_Fact;
+

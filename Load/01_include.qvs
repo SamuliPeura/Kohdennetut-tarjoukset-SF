@@ -1,0 +1,31 @@
+﻿//Script area: Include
+Trace ***********************************************************;
+Trace Start section Include;
+Trace ***********************************************************;
+//   _____________________________________________________________
+//	|	FilePath/Folder -variables
+	set vApplication 		= 'lib://KDigital_QVD_ApplicationData/Kohdennetut tarjoukset SF/';
+	set vImport	            = 'lib://KDigital_Import/Kohdennetut tarjoukset SF/Load/';
+
+//   _____________________________________________________________
+//  |   Data connection
+    LIB CONNECT TO 'SNOWFLAKE_GT';
+
+         IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset';
+
+//   _____________________________________________________________
+//	|	Application/Load variables
+    LET vApplicationName = DocumentTitle();
+
+//   _____________________________________________________________
+//  |   Include
+
+    $(must_include='$(vImport)00_metadata.qvs');
+	$(must_include='$(vImport)02_dimensions.qvs');
+	$(must_include='$(vImport)03_app_data.qvs');
+	$(must_include='$(vImport)04_exit.qvs');

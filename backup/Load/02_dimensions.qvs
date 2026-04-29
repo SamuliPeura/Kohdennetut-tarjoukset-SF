@@ -1,0 +1,74 @@
+﻿Trace ***********************************************************;
+Trace Start section Dimensions;
+Trace ***********************************************************;
+
+
+// CALENDAR
+
+Let vMinDate = Date(AddMonths(Today(),-24), 'YYYY-MM-DD');
+Let vMaxDate = Date(Today()-7, 'YYYY-MM-DD');
+
+         IF ComputerName() = 'kesqlikdev02' THEN
+                SQL ALTER WAREHOUSE WH_TEST_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+         ELSE
+                SQL ALTER WAREHOUSE WH_PROD_CONS_REPORT_GT_QLIK SET WAREHOUSE_SIZE = LARGE;
+        ENDIF       
+        SQL ALTER SESSION SET QUERY_TAG = 'Kohdennetut tarjoukset dim';
+
+D_Calendar:
+SQL
+SELECT
+        YEAR_WEEK_NUMBER                         as "YEAR_WEEK_NUMBER",
+        //CALENDAR_DATE                            as "Pvm",
+        YEAR_WEEK_NUMBER                         as "VuosiVko",
+        YEAR_MONTH_NUMBER                        as "VuosiKk",
+        YEAR_NUMBER                              as "Vuosi"
+
+FROM PUB_COMMON_GENERAL.D_Calendar
+WHERE CALENDAR_DATE BETWEEN '$(vMinDate)' AND '$(vMaxDate)'
+GROUP BY 1,2,3,4
+;
+
+STORE D_Calendar INTO [$(vApplication)D_Calendar.qvd];
+DROP TABLE D_Calendar;
+
+
+// CAMPAIGNS
+
+D_Campaign:
+SQL
+SELECT DISTINCT
+        campaign_key                    AS "CAMPAIGN_KEY",
+        offer_name_fi                   AS "OFFER_KEY",
+        campaign_id                     AS "Kampanjakoodi",
+        campaign_subtype_name_fi        AS "Kampanjalaji",
+        campaign_subtype2_name_fi       AS "Kampanja-alalaji",
+        campaign_subtype4_name_fi       AS "Asiakasohjelma",
+        offer_name_fi                   AS "Markkinointinimi",
+        dv_source_system                AS "dv_source_system"
+        //campaign_start_date             AS "CAMPAIGN_START_DATE",
+        //campaign_end_date               AS "CAMPAIGN_END_DATE"
+
+FROM PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_DISTINCT_OFFER
+;
+
+STORE D_Campaign INTO [$(vApplication)D_Campaign.qvd];
+DROP TABLE D_Campaign;
+
+D_Product:
+SQL
+SELECT DISTINCT
+        campaign.OFFER_NAME_FI  AS "OFFER_KEY",
+        CONCAT(item.PRODUCT_LINE_ID,' ',item.PRODUCT_LINE_NAME_FI) AS "Tuotelinja",
+        CONCAT(item.PRODUCT_HIERARCHY_LEVEL_2_ID,' ',item.PRODUCT_HIERARCHY_LEVEL_2_NAME_FI) AS "TR2",
+        CONCAT(item.PRODUCT_HIERARCHY_LEVEL_3_ID,' ',item.PRODUCT_HIERARCHY_LEVEL_3_NAME_FI) AS "TR3",
+        CONCAT(item.PRODUCT_HIERARCHY_LEVEL_4_ID,' ',item.PRODUCT_HIERARCHY_LEVEL_4_NAME_FI) AS "TR4",
+        item.VENDOR_NAME                                                                     AS "Toimittaja"
+
+FROM PUB_GT_CAMPAIGNS.D_TARGETED_CAMPAIGN_ITEM campaign
+INNER JOIN PUB_GT_PRODUCTS.D_ITEM item ON campaign.ITEM_KEY = item.ITEM_KEY
+GROUP BY ALL
+;
+
+STORE D_Product INTO [$(vApplication)D_Product.qvd];
+DROP TABLE D_Product;
